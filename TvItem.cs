@@ -24,14 +24,59 @@ namespace WindowTV
             item.unitValue = 0;
             item.SetGameItemType("DOCUMENT");
             item.activateDefault = false;
-            item.shortDescription = "深空电视：可能是看视频的。\n单击打开，把电脑上任意窗口的画面投进来。\n右边两个旋钮：上面拧画面大小，下面拧着换窗口。";
+            item.shortDescription = "深空电视：可能是看视频的。\n单击打开，把电脑上任意窗口的画面投进来。\n投屏时别把那个窗口最小化，最小化会断信号。";
 
             item.canActivateSlotItemFunc = (GameItem i, GameInventory inv, SlotMarker slot) => GeneralHelper.IsItemOwned(i);
             item.mayActivateSlotItemFunc = (GameItem i, GameInventory inv, SlotMarker slot) => GeneralHelper.IsItemOwned(i);
             item.onActivateSlotItemFunc = (GameItem i, GameInventory inv, SlotMarker slot) => TvWindow.Show();
 
-            item.SetShape(new GridShapeBuilder().SetData(new byte[] { 1, 1, 1, 1, 1, 1, 1, 1, 1 }, 3));
+            // 2x2 的机器，和名片打印机一致；改之前是 3x3，占得太满
+            item.SetShape(new GridShapeBuilder().SetData(new byte[] { 1, 1, 1, 1 }, 2));
             return item;
+        }
+
+        /// <summary>
+        /// 老存档里的电视是按 3x3 存进存档的，改代码不会让已经存在的电视变小。
+        /// 这里读档后统一收一次：形状只变小，原位置必然还放得下，不用重新放置。
+        /// </summary>
+        internal static void MigrateShape()
+        {
+            try
+            {
+                PlayerStore store = PlayerStore.Instance;
+                if (store == null)
+                {
+                    return;
+                }
+
+                List<GameItem> all = store.FindAllItem();
+                int fixedCount = 0;
+                for (int i = 0; i < all.Count; i++)
+                {
+                    GameItem item = all[i];
+                    if (item == null || item.identifier != ItemId)
+                    {
+                        continue;
+                    }
+                    GridShape shape = item.shape;
+                    if (shape == null || (shape.width <= 2 && shape.height <= 2))
+                    {
+                        continue;
+                    }
+
+                    item.SetShape(new GridShapeBuilder().SetData(new byte[] { 1, 1, 1, 1 }, 2));
+                    fixedCount++;
+                }
+
+                if (fixedCount > 0)
+                {
+                    ModEntry.Log.Log((object)("[WindowTV] 已把 " + fixedCount + " 台旧电视的占格从 3x3 收到 2x2"));
+                }
+            }
+            catch (Exception ex)
+            {
+                ModEntry.Log.Log((object)("[WindowTV] 收窄旧电视占格失败：" + ex.Message));
+            }
         }
 
         internal static void GiveItem()

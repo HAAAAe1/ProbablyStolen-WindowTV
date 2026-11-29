@@ -94,6 +94,9 @@ namespace WindowTV
             runner.AddComponent<TvRuntime>();
             UnityEngine.Object.DontDestroyOnLoad(runner);
             Log.Log((object)"[WindowTV] 运行时已挂载");
+
+            // 老存档里的电视是 3x3，统一收到 2x2
+            TvItem.MigrateShape();
         }
 
         private void OnNewDay()

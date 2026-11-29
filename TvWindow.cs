@@ -78,6 +78,18 @@ namespace WindowTV
 
         private const float StallTimeout = 4f;
 
+        // 会话起来了却一帧都没来过：输入法宿主（TextInputHost）那类空壳窗口，
+        // WGC 能建会话、尺寸也正常，但 DWM 不合成内容，重建多少次都是零帧。
+        // 这种情况只判一次，然后彻底停手，别再每几秒重建一轮。
+        private static bool everHadFrame;
+        private static float noFrameTimer;
+        private static bool noFrames;
+
+        private const float NoFrameTimeout = 6f;
+
+        /// <summary>和 WindowCaptureHost 里 Start() 写的那句保持一致。</summary>
+        private const string ConnectingStatus = "连接中…";
+
         /// <summary>诊断用：Tick 被调用了多少次，用来区分"没调用"和"调用了但没效果"。</summary>
         internal static int TickCount;
 
@@ -200,7 +212,7 @@ namespace WindowTV
             // 由 AspectRatioFitter 撑出多大就跟着多大，不会跑到黑边外面
             fx = TvScreenFx.Attach(video.GetComponent<RectTransform>());
 
-            builder.BeginColumn(4f, TextAnchor.UpperLeft);
+            builder.BeginColumn(2f, TextAnchor.UpperLeft);
             LayoutElement sideLayout = builder.CurrentContainer.gameObject.AddComponent<LayoutElement>();
             sideLayout.minWidth = SideWidth;
             sideLayout.preferredWidth = SideWidth;
@@ -211,69 +223,44 @@ namespace WindowTV
             sizeKnob = TvKnob.Create(builder.CurrentContainer, "size", CycleSize);
             sizeKnob.Snap(SizeAngles[sizeIndex]);
             builder.AddLabel("尺寸 " + SizeNames[sizeIndex], "size_caption");
-            builder.AddSpace(10f);
+            builder.AddSpace(8f);
 
             targetKnob = TvKnob.Create(builder.CurrentContainer, "target", CycleTarget);
             targetKnob.Snap(-38f);
             builder.AddLabel("换窗口", "target_caption");
-            builder.AddSpace(12f);
+            builder.AddSpace(10f);
 
             builder.AddLabel("准备中…", "status");
-            builder.AddSpace(6f);
+            builder.AddSpace(5f);
 
-            // 挂锁：扣上以后 ESC 不再关电视（想看得安稳就用它）
-            builder.BeginRow(6f, TextAnchor.MiddleCenter);
+            // 底部一排两个图标：挂锁（扣上 ESC 不关电视）和电源键（开关设置面板）。
+            // 并排放是为了最小档窗口也放得下；整排撑满侧栏宽度，MiddleCenter 才真的把
+            // 这两个图标摆到旋钮下面那条中线上，而不是贴着左边。
+            builder.BeginRow(10f, TextAnchor.MiddleCenter);
+            WidenRow(builder.CurrentContainer);
             builder.AddButton(string.Empty, ToggleLock, "lock");
             lockButton = builder.Last;
-            if (lockButton != null && lockButton.root != null)
+            if (FixIconSize(lockButton, TvLockArt.DisplaySize) && lockButton.button != null)
             {
-                lockButton.SetPreferredSize(TvLockArt.DisplaySize, TvLockArt.DisplaySize);
-                LayoutElement lockLayout = lockButton.root.GetComponent<LayoutElement>();
-                if (lockLayout == null)
-                {
-                    lockLayout = lockButton.root.AddComponent<LayoutElement>();
-                }
-                lockLayout.minWidth = TvLockArt.DisplaySize;
-                lockLayout.preferredWidth = TvLockArt.DisplaySize;
-                lockLayout.flexibleWidth = 0f;
-                lockLayout.minHeight = TvLockArt.DisplaySize;
-                lockLayout.preferredHeight = TvLockArt.DisplaySize;
-                lockLayout.flexibleHeight = 0f;
-
                 // 按钮默认可能是换图过渡，悬停会把锁图标顶掉，改成只变色
-                if (lockButton.button != null)
-                {
-                    lockButton.button.transition = Selectable.Transition.ColorTint;
-                }
+                lockButton.button.transition = Selectable.Transition.ColorTint;
             }
-            builder.AddLabel("锁住", "lock_caption");
-            lockCaption = builder.Last;
-            StyleLockLabel(lockCaption);
-            builder.End();
 
-            builder.AddSpace(6f);
-
-            // 老电视面板上那根拨杆开关：拨到右边就是打开设置，拨回来关掉
-            builder.BeginRow(7f, TextAnchor.MiddleCenter);
             builder.AddButton(string.Empty, TvSettings.Toggle, "settings");
             settingsSwitch = builder.Last;
-            if (settingsSwitch != null && settingsSwitch.root != null)
+            FixIconSize(settingsSwitch, TvPowerArt.DisplaySize);
+            if (settingsSwitch != null && settingsSwitch.button != null)
             {
-                settingsSwitch.SetPreferredSize(TvPanelArt.DisplayW, TvPanelArt.DisplayH);
-                LayoutElement switchLayout = settingsSwitch.root.GetComponent<LayoutElement>();
-                if (switchLayout == null)
-                {
-                    switchLayout = settingsSwitch.root.AddComponent<LayoutElement>();
-                }
-                switchLayout.minWidth = TvPanelArt.DisplayW;
-                switchLayout.preferredWidth = TvPanelArt.DisplayW;
-                switchLayout.flexibleWidth = 0f;
-                switchLayout.minHeight = TvPanelArt.DisplayH;
-                switchLayout.preferredHeight = TvPanelArt.DisplayH;
-                switchLayout.flexibleHeight = 0f;
-                SkinSwitch(settingsSwitch, false);
+                settingsSwitch.button.transition = Selectable.Transition.ColorTint;
             }
-            builder.AddLabel("设置", "settings_label");
+            ApplyPowerSkin(settingsSwitch, false);
+            builder.End();
+
+            // 图标正下方各一行小字，定宽居中，和上面的图标一一对齐
+            builder.BeginRow(10f, TextAnchor.MiddleCenter);
+            WidenRow(builder.CurrentContainer);
+            lockCaption = AddIconCaption(builder, "锁住", "lock_caption", TvLockArt.DisplaySize);
+            AddIconCaption(builder, "设置", "settings_label", TvPowerArt.DisplaySize);
             builder.End();
 
             builder.End();
@@ -283,9 +270,9 @@ namespace WindowTV
             statusLabel = window.Get("status");
             sizeCaption = window.Get("size_caption");
             targetCaption = window.Get("target_caption");
+            StyleStatus(statusLabel);
             StyleCaption(sizeCaption);
             StyleCaption(targetCaption);
-            StyleSwitchLabel(window.Get("settings_label"));
             settingsOn = false;
             escapeLocked = false;
             ApplyLockSkin();
@@ -303,6 +290,9 @@ namespace WindowTV
             TvAudio.PlayPower();
 
             RefreshTitle();
+            everHadFrame = false;
+            noFrameTimer = 0f;
+            noFrames = false;
             RestartCapture();
         }
 
@@ -330,12 +320,12 @@ namespace WindowTV
                 targetKnob.Advance(dt);
             }
 
-            // 拨杆位置跟着设置面板的真实开合走：面板被 ESC 或叉关掉时也能自己弹回来
+            // 电源符号的亮/暗跟着设置面板的真实开合走：面板被 ESC 或叉关掉时也能自己灭回去
             bool open = TvSettings.IsOpen;
             if (settingsSwitch != null && settingsOn != open)
             {
                 settingsOn = open;
-                SkinSwitch(settingsSwitch, open);
+                ApplyPowerSkin(settingsSwitch, open);
             }
 
             UpdateSignal(dt);
@@ -348,7 +338,12 @@ namespace WindowTV
 
             if (!interrupted && host.Status != lastStatus)
             {
-                ApplyStatus(host.Status, false);
+                // 换台瞬间的「连接中…」不往状态行上刷：那几十毫秒里状态文字会闪一下，
+                // 看着像「投屏中」消失又出现。等真有结果（投屏中 / 失败）再更新。
+                if (host.Status != ConnectingStatus)
+                {
+                    ApplyStatus(host.Status, false);
+                }
             }
 
             int w = host.Width;
@@ -375,6 +370,8 @@ namespace WindowTV
                 texture.Apply(false, false);
                 // 真拿到画面了才把重连额度还回去，避免"连上又断"的循环一直重试
                 retryCount = 0;
+                everHadFrame = true;
+                noFrameTimer = 0f;
             }
 
             UpdateScreenMode();
@@ -435,6 +432,31 @@ namespace WindowTV
 
             if (host != null && host.IsRunning)
             {
+                // 会话建起来了却一帧都没拿到过：这不是掉线，是这个窗口根本不送画面
+                // （输入法宿主之类没有 DWM 内容的空壳窗口）。重建也是同样结果，
+                // 所以判一次就彻底停手，让玩家换个窗口，而不是每几秒重来一轮。
+                if (!everHadFrame)
+                {
+                    noFrameTimer += dt;
+                    if (noFrameTimer >= NoFrameTimeout)
+                    {
+                        noFrames = true;
+                        interrupted = true;
+                        retryCount = MaxRetries;
+                        try { host.Dispose(); } catch (Exception) { }
+                        host = null;
+                        ApplyStatus("这个窗口没有画面\n换一个窗口试试", true);
+                        if (fx != null)
+                        {
+                            fx.SetMode(TvSignal.Interrupted);
+                            fx.ShowOsd("此窗口没有画面", 3f);
+                        }
+                        ModEntry.Log.Log((object)("[WindowTV] 会话已建立但 " + NoFrameTimeout
+                            + " 秒零帧，判定该窗口不送画面：" + targetTitle));
+                        return;
+                    }
+                }
+
                 // 线程还在跑，但四秒都没送出新帧，说明它已经卡死了。
                 // 这种状态 IsRunning 一样是 true，不主动判定就会一直停在最后画面上。
                 int seq = host.Sequence;
@@ -497,6 +519,12 @@ namespace WindowTV
                     fx.ShowOsd("信号中断", 2.6f);
                 }
                 TvAudio.PlayClick();
+                return;
+            }
+
+            // 已经确认这个窗口根本不送画面：不再重连，等玩家拧旋钮换一个
+            if (noFrames)
+            {
                 return;
             }
 
@@ -564,11 +592,42 @@ namespace WindowTV
             // 20px 够放一行字（14 号加行距），把省下来的高度留给状态文字
             caption.SetPreferredSize(0f, 20f);
             LayoutElement layout = caption.root.GetComponent<LayoutElement>();
-            if (layout != null)
+            if (layout == null)
             {
-                layout.minHeight = 20f;
-                layout.flexibleHeight = 0f;
+                layout = caption.root.AddComponent<LayoutElement>();
             }
+            layout.minHeight = 20f;
+            layout.preferredHeight = 20f;
+            layout.flexibleHeight = 0f;
+            // 撑满侧栏宽度，居中才真的生效；只按文字宽度排的话宽度等于文字宽，居中等同左对齐
+            layout.flexibleWidth = 1f;
+        }
+
+        /// <summary>
+        /// 状态行固定两行高。换台时文字会从「投屏中 1920x1080」缩成「连接中…」，
+        /// 行数一变，下面的锁和拨杆就跟着上下跳，看上去像整块在缩放。
+        /// </summary>
+        private static void StyleStatus(CustomUIElement label)
+        {
+            if (label == null || label.text == null)
+            {
+                return;
+            }
+            label.text.enableAutoSizing = false;
+            label.text.fontSize = 15f;
+            label.text.alignment = TextAlignmentOptions.Center;
+            label.text.color = new Color(0.88f, 0.84f, 0.76f, 1f);
+            label.SetPreferredSize(0f, 42f);
+
+            LayoutElement layout = label.root.GetComponent<LayoutElement>();
+            if (layout == null)
+            {
+                layout = label.root.AddComponent<LayoutElement>();
+            }
+            layout.minHeight = 42f;
+            layout.preferredHeight = 42f;
+            layout.flexibleHeight = 0f;
+            layout.flexibleWidth = 1f;
         }
 
         /// <summary>挂锁开关：扣上以后 ESC 不收这台电视的窗口，再点一下放开。</summary>
@@ -609,27 +668,101 @@ namespace WindowTV
             }
         }
 
-        /// <summary>锁旁边那两个字。</summary>
-        private static void StyleLockLabel(CustomUIElement label)
+        /// <summary>
+        /// 把一行撑到侧栏整宽。行本身默认只占内容宽度，纵向布局又靠左摆，
+        /// MiddleCenter 就变成「贴在左边居中」——锁和设置就是这么被甩到左边去的。
+        /// 撑满之后 MiddleCenter 才是相对整列居中。
+        /// </summary>
+        private static void WidenRow(RectTransform row)
         {
-            if (label == null || label.text == null)
+            if (row == null)
             {
                 return;
             }
+            LayoutElement layout = row.GetComponent<LayoutElement>();
+            if (layout == null)
+            {
+                layout = row.gameObject.AddComponent<LayoutElement>();
+            }
+            layout.minWidth = SideWidth;
+            layout.preferredWidth = SideWidth;
+            layout.flexibleWidth = 0f;
+        }
+
+        /// <summary>把图标按钮钉成正方形，别让布局拉伸或压扁。</summary>
+        private static bool FixIconSize(CustomUIElement element, float size)
+        {
+            if (element == null || element.root == null)
+            {
+                return false;
+            }
+            element.SetPreferredSize(size, size);
+            LayoutElement layout = element.root.GetComponent<LayoutElement>();
+            if (layout == null)
+            {
+                layout = element.root.AddComponent<LayoutElement>();
+            }
+            layout.minWidth = size;
+            layout.preferredWidth = size;
+            layout.flexibleWidth = 0f;
+            layout.minHeight = size;
+            layout.preferredHeight = size;
+            layout.flexibleHeight = 0f;
+            return true;
+        }
+
+        /// <summary>图标下面那行小字：定宽、居中，正好落在图标正下方。</summary>
+        private static CustomUIElement AddIconCaption(CustomUIBuilder builder, string text, string id, float width)
+        {
+            builder.AddLabel(text, id);
+            CustomUIElement label = builder.Last;
+            if (label == null || label.text == null || label.root == null)
+            {
+                return label;
+            }
             label.text.enableAutoSizing = false;
             label.text.fontSize = 14f;
-            label.text.alignment = TextAlignmentOptions.Left;
+            label.text.alignment = TextAlignmentOptions.Center;
             label.text.color = new Color(0.88f, 0.84f, 0.76f, 1f);
-            label.SetPreferredSize(40f, 20f);
+            label.SetPreferredSize(width, 20f);
             LayoutElement layout = label.root.GetComponent<LayoutElement>();
-            if (layout != null)
+            if (layout == null)
             {
-                layout.minWidth = 40f;
-                layout.preferredWidth = 40f;
-                layout.flexibleWidth = 0f;
-                layout.minHeight = 20f;
-                layout.flexibleHeight = 0f;
+                layout = label.root.AddComponent<LayoutElement>();
             }
+            layout.minWidth = width;
+            layout.preferredWidth = width;
+            layout.flexibleWidth = 0f;
+            layout.minHeight = 20f;
+            layout.preferredHeight = 20f;
+            layout.flexibleHeight = 0f;
+            return label;
+        }
+
+        /// <summary>电源符号按设置面板的开合换贴图：开着亮起来，关掉变回哑光。</summary>
+        internal static void ApplyPowerSkin(CustomUIElement element, bool on)
+        {
+            if (element == null)
+            {
+                return;
+            }
+            if (element.text != null)
+            {
+                element.text.text = string.Empty;
+            }
+            if (element.image == null)
+            {
+                return;
+            }
+            Sprite sprite = TvPowerArt.Icon(on);
+            if (sprite == null)
+            {
+                return;
+            }
+            element.image.sprite = sprite;
+            element.image.type = Image.Type.Simple;
+            element.image.color = Color.white;
+            element.image.preserveAspect = true;
         }
 
         /// <summary>把默认的纸片按钮换成机械拨杆开关的贴图。</summary>
@@ -655,29 +788,6 @@ namespace WindowTV
             element.image.sprite = sprite;
             element.image.type = Image.Type.Simple;
             element.image.color = Color.white;
-        }
-
-        /// <summary>拨杆旁边的「设置」二字。</summary>
-        private static void StyleSwitchLabel(CustomUIElement label)
-        {
-            if (label == null || label.text == null)
-            {
-                return;
-            }
-            label.text.enableAutoSizing = false;
-            label.text.fontSize = 14f;
-            label.text.alignment = TextAlignmentOptions.Left;
-            label.text.color = new Color(0.88f, 0.84f, 0.76f, 1f);
-            label.SetPreferredSize(34f, 20f);
-            LayoutElement layout = label.root.GetComponent<LayoutElement>();
-            if (layout != null)
-            {
-                layout.minWidth = 34f;
-                layout.preferredWidth = 34f;
-                layout.flexibleWidth = 0f;
-                layout.minHeight = 20f;
-                layout.flexibleHeight = 0f;
-            }
         }
 
         private static string ShortTitle(string raw, int max)
@@ -740,7 +850,11 @@ namespace WindowTV
             blockedByWindow = false;
 
             host.Start(hwnd);
-            ApplyStatus(host.Status, true);
+            // 换台时保留上一句状态，等新会话真有结果再更新，状态行就不会闪一下
+            if (string.IsNullOrEmpty(lastStatus))
+            {
+                ApplyStatus(host.Status, true);
+            }
         }
 
         private static void CycleTarget()
@@ -789,6 +903,10 @@ namespace WindowTV
             RefreshTitle();
             interrupted = false;
             retryCount = 0;
+            // 换了目标才重新开始记「有没有来过帧」，换台之前的历史不算
+            everHadFrame = false;
+            noFrameTimer = 0f;
+            noFrames = false;
             RestartCapture();
 
             // 换台时左上角闪一下频道号，配一记很轻的静电声
@@ -861,6 +979,9 @@ namespace WindowTV
             retryTimer = 0f;
             retryCount = 0;
             blockedByWindow = false;
+            everHadFrame = false;
+            noFrameTimer = 0f;
+            noFrames = false;
             if (texture != null)
             {
                 UnityEngine.Object.Destroy(texture);
@@ -942,6 +1063,7 @@ namespace WindowTV
             TvKnob.Release();
             TvPanelArt.Release();
             TvLockArt.Release();
+            TvPowerArt.Release();
             TvAudio.Release();
         }
     }

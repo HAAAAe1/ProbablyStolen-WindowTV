@@ -55,7 +55,7 @@ namespace WindowTV
             // 296 宽：标签靠左、拨杆靠右，中间留白，不要挤成一条
             CustomUIBuilder builder = CustomUIManager
                 .Window(WindowId, "电视设置", "paper")
-                .SetSize(272f, 262f)
+                .SetSize(272f, 316f)
                 .SetDraggable(true)
                 .Center()
                 .SetCloseOnEscape(true)
@@ -67,7 +67,19 @@ namespace WindowTV
             AddRow(builder, "开机亮线", () => TvOptions.Power, TvOptions.SetPower, "opt_power");
             AddRow(builder, "音效", () => TvOptions.Sound, TvOptions.SetSound, "opt_sound");
 
-            builder.AddSpace(14f);
+            builder.AddSpace(6f);
+            builder.AddLabel("投屏时别把目标窗口最小化，最小化会断信号。", "opt_tip");
+            CustomUIElement tip = builder.Last;
+            if (tip != null && tip.text != null)
+            {
+                tip.text.enableAutoSizing = false;
+                tip.text.fontSize = 12f;
+                tip.text.enableWordWrapping = true;
+                tip.text.alignment = TextAlignmentOptions.Left;
+                tip.text.color = new Color(0.45f, 0.38f, 0.28f, 1f);
+            }
+
+            builder.AddSpace(10f);
             builder.AddButton("关闭", Close, "opt_close");
 
             window = builder.Show();

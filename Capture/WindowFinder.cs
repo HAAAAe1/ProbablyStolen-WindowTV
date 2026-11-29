@@ -157,6 +157,15 @@ namespace WindowTV.Capture
                         return true;
                     }
 
+                    // 「Windows 输入体验」（TextInputHost.exe）是输入法的空壳宿主：全屏、
+                    // 可见、也没打防录屏标记，但 DWM 不合成任何内容，WGC 能建会话、能读到
+                    // 尺寸，就是一帧都不送。放进频道列表只会让电视切到它之后卡在信号中断。
+                    string process = GetProcessName(pid);
+                    if (string.Equals(process, "TextInputHost", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+
                     StringBuilder sb = new StringBuilder(len + 1);
                     GetWindowText(hwnd, sb, sb.Capacity);
                     string title = sb.ToString();
@@ -168,7 +177,7 @@ namespace WindowTV.Capture
                     WindowInfo info = new WindowInfo();
                     info.Handle = hwnd;
                     info.Title = title;
-                    info.ProcessName = GetProcessName(pid);
+                    info.ProcessName = process;
                     info.CaptureBlocked = IsCaptureBlocked(hwnd);
                     result.Add(info);
                 }
